@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>5S | Employee Badge Scanner</title>
+  <style>
+    :root { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; color: #172338; background:#f3f6fa; }
+    * { box-sizing: border-box; }
+    body {margin:0; padding: max(20px, env(safe-area-inset-top)) 14px 32px;}
+    main {max-width:620px;margin:auto;}
+    header {margin:4px 0 18px;} h1{font-size:1.6rem;margin:0 0 5px;} .subtitle{color:#5b6675;margin:0;}
+    .card {background:white; padding:18px; border:1px solid #dce4ec; border-radius:16px; box-shadow:0 3px 14px rgba(12,32,64,.04); margin-bottom:15px;}
+    .controls{display:flex;gap:9px;flex-wrap:wrap;margin:16px 0 10px;}
+    button {appearance:none; border:0; border-radius:11px; padding:14px 17px; background:#1161bf; color:white; font-size:1rem; font-weight:650; min-height:48px;cursor:pointer;flex:1;}
+    button.secondary {background:#e9eef6;color:#173b65;}
+    button:disabled {opacity:.55;cursor:default;}
+    #reader {width:100%;min-height:100px;overflow:hidden;border-radius:12px;background:#eaf0f6;}
+    #reader video {border-radius:12px;}
+    #status {font-size:.96rem;line-height:1.4; padding:11px 12px; border-radius:10px;background:#f0f4fa;color:#334155;}
+    #status.ok {background:#e7f6ec;color:#176c3c;}
+    #status.error {background:#fff0ef;color:#a32625;}
+    #result {margin-top:14px;background:#f5faf7;border:1px solid #c9ead7;border-radius:12px;padding:15px;}
+    #result[hidden] {display:none;}
+    #result h2 {margin:0 0 10px;font-size:1.16rem;color:#176c3c;}
+    dl{display:grid;grid-template-columns: 125px 1fr;gap:10px;margin:0;} dt{color:#566273;} dd{margin:0;font-weight:650;overflow-wrap:anywhere;}
+    .note{font-size:.88rem;line-height:1.5;color:#596677;margin:0;}
+    .tag{display:inline-block;background:#eef3fa;color:#264a76;border-radius:20px;padding:4px 9px;font-size:.77rem;font-weight:700;margin-bottom:9px;}
+  </style>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+</head>
+<body>
+<main>
+  <header><span class="tag">STANDALONE TEST · NO SHEET CONNECTION</span><h1>Employee Badge Scanner</h1><p class="subtitle">5S Pilot · iPad / Android camera test</p></header>
+  <section class="card" aria-label="Scanner controls">
+    <p class="note">Tap <strong>Start camera</strong>, allow camera access, then hold the badge QR code inside the viewfinder.</p>
+    <div class="controls">
+      <button id="startBtn" type="button">Start camera</button>
+      <button id="stopBtn" class="secondary" type="button" disabled>Stop camera</button>
+    </div>
+    <div id="reader" aria-label="Live camera QR scanner"></div>
+    <p id="status" role="status" aria-live="polite">Camera is off. Ready to start.</p>
+    <div id="result" hidden aria-live="polite">
+      <h2>✓ Employee badge identified</h2>
+      <dl>
+        <dt>Employee ID</dt><dd id="employeeId"></dd>
+        <dt>First name</dt><dd id="firstName"></dd>
+        <dt>Region</dt><dd id="region"></dd>
+        <dt>Last name</dt><dd id="lastName"></dd>
+      </dl>
+    </div>
+    <div class="controls"><button class="secondary" id="testBtn" type="button">Try sample data (no camera)</button></div>
+  </section>
+  <section class="card"><p class="note"><strong>Privacy:</strong> This prototype decodes QR codes in the browser. It does not upload badge information, write to Google Sheets, or save scanned names and IDs. The QR library is loaded from a third-party CDN; get company IT approval before operational deployment. Employee QR codes identify a badge, not necessarily the person holding it.</p></section>
+</main>
+<script>
+  // No employee data is hard-coded here; sample data is fictional.
+  const startBtn = document.getElementById('startBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  const testBtn = document.getElementById('testBtn');
+  const statusEl = document.getElementById('status');
+  const resultEl = document.getElementById('result');
+  let qrScanner = null;
+  let running = false;
+  let busy = false;
+  let accepted = false;
+
+  function status(message, kind = '') {
+    statusEl.textContent = message;
+    statusEl.className = kind;
+  }
+  function parseBadge(raw) {
+    const fields = String(raw).trim().split(',').map(x => x.trim());
+    if (fields.length < 4 || fields.length > 5 || (fields.length === 5 && fields[4] !== ''))
+      throw new Error('Not the expected four-field employee badge.');
+    const [employeeId, firstName, region, lastName] = fields;
+    // Keep employeeId as a string to preserve leading zeros.
+    if (!/^\d{1,20}$/.test(employeeId) || !firstName || !region || !lastName)
+      throw new Error('Badge has an invalid ID or missing name/region.');
+    if ([firstName, region, lastName].some(s => s.length > 100))
+      throw new Error('Badge field is unexpectedly long.');
+    return {employeeId, firstName, region, lastName};
+  }
+  function showEmployee(employee) {
+    for (const field of ['employeeId','firstName','region','lastName']) {
+      document.getElementById(field).textContent = employee[field];
+    }
+    resultEl.hidden = false;
+    status('Valid badge read. Camera stopped. You can scan another badge.', 'ok');
+  }
+  async function stopCamera() {
+    if (busy) return;
+    busy = true;
+    try {
+      if (qrScanner && running) await qrScanner.stop();
+      running = false;
+      if (qrScanner) qrScanner.clear();
+      qrScanner = null;
+      if (!accepted) status('Camera stopped.');
+    } catch (error) {
+      status('Unable to stop camera: ' + String(error), 'error');
+    } finally {
+      busy = false;
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+    }
+  }
+  async function onScan(decodedText) {
+    if (accepted || busy) return;
+    let employee;
+    try {
+      employee = parseBadge(decodedText);
+    } catch (_error) {
+      // Ignore unrelated QR codes and continue scanning; no badge data is logged.
+      status('QR detected, but it is not in the expected employee-badge format.');
+      return;
+    }
+    accepted = true;
+    await stopCamera();
+    showEmployee(employee);
+  }
+  async function startCamera() {
+    if (running || busy) return;
+    accepted = false;
+    resultEl.hidden = true;
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      status('Camera requires a secure HTTPS webpage in Safari/Chrome. Opening this HTML file directly may not work.', 'error');
+      return;
+    }
+    if (typeof Html5Qrcode === 'undefined') {
+      status('QR scanning library could not load. Check internet/network restrictions.', 'error');
+      return;
+    }
+    busy = true;
+    startBtn.disabled = true;
+    status('Requesting camera permission...');
+    try {
+      qrScanner = new Html5Qrcode('reader', { formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE], verbose: false });
+      await qrScanner.start(
+        { facingMode: 'environment' },
+        { fps: 10, qrbox: (w,h) => { let s = Math.min(280, Math.floor(Math.min(w,h)*0.8)); return {width:s,height:s};} },
+        onScan,
+        () => {} // Individual undecodable frames are normal.
+      );
+      running = true;
+      stopBtn.disabled = false;
+      status('Camera ready. Hold the QR code inside the square.');
+    } catch (error) {
+      running = false;
+      qrScanner = null;
+      status('Camera could not start: ' + String(error) + '. Check Safari camera permission and HTTPS.', 'error');
+      startBtn.disabled = false;
+    } finally {
+      busy = false;
+      if (accepted && running) await stopCamera();
+    }
+  }
+  startBtn.addEventListener('click', startCamera);
+  stopBtn.addEventListener('click', stopCamera);
+  testBtn.addEventListener('click', async () => {
+    if (running) await stopCamera();
+    accepted = true;
+    showEmployee(parseBadge('000999001,JANE,NA.,SAMPLE,'));
+  });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && running) stopCamera(); });
+</script>
+</body>
+</html>
