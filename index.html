@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light">
-  <title>5S | Employee Badge Scanner</title>
+  <title>AC Beverage 5S | Badge Scanner + Activity</title>
   <style>
     :root { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; color: #172338; background:#f3f6fa; }
     * { box-sizing: border-box; }
@@ -26,13 +26,20 @@
     #result h2 {margin:0 0 10px;font-size:1.16rem;color:#176c3c;}
     dl{display:grid;grid-template-columns: 125px 1fr;gap:10px;margin:0;} dt{color:#566273;} dd{margin:0;font-weight:650;overflow-wrap:anywhere;}
     .note{font-size:.88rem;line-height:1.5;color:#596677;margin:0;}
+    label {display:block;font-weight:650;margin:12px 0 7px;}
+    select,input[type=file] {width:100%;font:inherit;padding:12px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;}
+    #photoPreview {display:none;max-width:100%;max-height:260px;margin-top:12px;border-radius:10px;object-fit:contain;}
+    #payloadView {white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.4 monospace;background:#f2f5f8;padding:12px;border-radius:10px;}
+    .action {display:flex;gap:10px;margin-top:14px;}
+    .action button:first-child {background:#177744;}
+    .action button:last-child {background:#315d97;}
     .tag{display:inline-block;background:#eef3fa;color:#264a76;border-radius:20px;padding:4px 9px;font-size:.77rem;font-weight:700;margin-bottom:9px;}
   </style>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
 </head>
 <body>
 <main>
-  <header><span class="tag">STANDALONE TEST · NO SHEET CONNECTION</span><h1>Employee Badge Scanner</h1><p class="subtitle">5S Pilot · iPad / Android camera test</p></header>
+  <header><span class="tag">COMBINED PILOT · TEST MODE</span><h1>AC Beverage 5S Pilot</h1><p class="subtitle">Scan employee badge → take current-state photo → START / COMPLETE</p></header>
   <section class="card" aria-label="Scanner controls">
     <p class="note">Tap <strong>Start camera</strong>, allow camera access, then hold the badge QR code inside the viewfinder.</p>
     <div class="controls">
@@ -50,9 +57,29 @@
         <dt>Last name</dt><dd id="lastName"></dd>
       </dl>
     </div>
-    <div class="controls"><button class="secondary" id="testBtn" type="button">Try sample data (no camera)</button></div>
+    <div class="controls"><button class="secondary" id="testBtn" type="button">Try fictional sample badge (no camera)</button></div>
   </section>
-  <section class="card"><p class="note"><strong>Privacy:</strong> This prototype decodes QR codes in the browser. It does not upload badge information, write to Google Sheets, or save scanned names and IDs. The QR library is loaded from a third-party CDN; get company IT approval before operational deployment. Employee QR codes identify a badge, not necessarily the person holding it.</p></section>
+  <section class="card" aria-label="Approved 5S examples">
+    <h2>5S reference standard</h2>
+    <p class="note">Your original Apps Script displays GOOD and BAD 5S reference images from Google Drive. This public-browser prototype does not retrieve those protected images yet. The reference section will be restored through an approved connection to your existing backend.</p>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px">
+      <div style="border:1px dashed #b9d7bf;border-radius:10px;padding:16px;text-align:center;background:#f5faf7;color:#176c3c"><strong>GOOD 5S</strong><p class="note">Approved reference image (pending)</p></div>
+      <div style="border:1px dashed #edbaba;border-radius:10px;padding:16px;text-align:center;background:#fffafa;color:#9b3535"><strong>BAD 5S</strong><p class="note">Approved reference image (pending)</p></div>
+    </div>
+  </section>
+  <section class="card" aria-label="5S activity">
+    <h2>5S activity</h2>
+    <p class="note">Scan an employee badge and take a current-state photo of AC Beverage. Your existing session and photo-saving logic will be connected in the backend stage. <strong>These START / COMPLETE controls are currently test-only.</strong></p>
+    <label for="workstation">Workstation</label>
+    <select id="workstation"><option value="AC Beverage" selected>AC Beverage</option></select>
+    <label for="photoInput">5S photo (take photo or choose an image)</label>
+    <input type="file" accept="image/*" capture="environment" id="photoInput">
+    <img id="photoPreview" alt="Selected 5S activity photo preview">
+    <div class="action"><button type="button" id="startAction" disabled>START (test)</button><button type="button" id="completeAction" disabled>COMPLETE (test)</button></div>
+    <p class="note" id="formStatus" role="status" aria-live="polite">Scan a badge to unlock the form.</p>
+    <div id="testSubmission" hidden><h3>Local test result — not saved</h3><pre id="payloadView"></pre></div>
+  </section>
+  <section class="card"><p class="note"><strong>Privacy:</strong> This prototype decodes QR codes in the browser. It does not upload badge information or 5S photographs, write to Google Sheets, or save records to a server. The QR library is loaded from a third-party CDN; get company IT approval before operational deployment. Employee QR codes identify a badge, not necessarily the person holding it.</p></section>
 </main>
 <script>
   // No employee data is hard-coded here; sample data is fictional.
@@ -65,6 +92,50 @@
   let running = false;
   let busy = false;
   let accepted = false;
+  let selectedEmployee = null;
+  const workstationEl = document.getElementById('workstation');
+  const photoEl = document.getElementById('photoInput');
+  const previewEl = document.getElementById('photoPreview');
+  const formStatusEl = document.getElementById('formStatus');
+  const actionStart = document.getElementById('startAction');
+  const actionComplete = document.getElementById('completeAction');
+  let previewUrl = null;
+
+  function updateFormState() {
+    const ready = !!selectedEmployee && !!workstationEl.value && !!photoEl.files?.[0];
+    actionStart.disabled = !ready;
+    actionComplete.disabled = !ready;
+    formStatusEl.textContent = !selectedEmployee ? 'Scan a badge first.' :
+      !photoEl.files?.[0] ? 'Take or select a 5S photo.' :
+      'Ready for local test. No data will be saved.';
+  }
+  workstationEl.addEventListener('change', updateFormState);
+  photoEl.addEventListener('change', () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    const file = photoEl.files?.[0];
+    previewUrl = file ? URL.createObjectURL(file) : null;
+    previewEl.src = previewUrl || '';
+    previewEl.style.display = file ? 'block' : 'none';
+    updateFormState();
+  });
+  function localTest(action) {
+    if (!selectedEmployee || !workstationEl.value || !photoEl.files?.[0]) return;
+    // Display only: no network write, no persistent storage.
+    const record = {
+      action,
+      employee: selectedEmployee,
+      workstation: workstationEl.value,
+      photoSelected: true,
+      photoSizeBytes: photoEl.files[0].size,
+      deviceTime: new Date().toISOString(),
+      savedToGoogleSheets: false
+    };
+    document.getElementById('payloadView').textContent = JSON.stringify(record,null,2);
+    document.getElementById('testSubmission').hidden = false;
+    formStatusEl.textContent = action + ' local test successful — NOT submitted to Google Sheets.';
+  }
+  actionStart.addEventListener('click', () => localTest('START'));
+  actionComplete.addEventListener('click', () => localTest('COMPLETE'));
 
   function status(message, kind = '') {
     statusEl.textContent = message;
@@ -87,6 +158,8 @@
       document.getElementById(field).textContent = employee[field];
     }
     resultEl.hidden = false;
+    selectedEmployee = employee;
+    updateFormState();
     status('Valid badge read. Camera stopped. You can scan another badge.', 'ok');
   }
   async function stopCamera() {
@@ -124,6 +197,9 @@
     if (running || busy) return;
     accepted = false;
     resultEl.hidden = true;
+    selectedEmployee = null;
+    document.getElementById('testSubmission').hidden = true;
+    updateFormState();
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       status('Camera requires a secure HTTPS webpage in Safari/Chrome. Opening this HTML file directly may not work.', 'error');
       return;
@@ -163,6 +239,7 @@
     accepted = true;
     showEmployee(parseBadge('000999001,JANE,NA.,SAMPLE,'));
   });
+  updateFormState();
   document.addEventListener('visibilitychange', () => { if (document.hidden && running) stopCamera(); });
 </script>
 </body>
