@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>AC Beverage 5S | Badge Scanner + Activity</title>
+  <style>
+    :root { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; color: #172338; background:#f3f6fa; }
+    * { box-sizing: border-box; }
+    body {margin:0; padding: max(20px, env(safe-area-inset-top)) 14px 32px;}
+    main {max-width:620px;margin:auto;}
+    header {margin:4px 0 18px;} h1{font-size:1.6rem;margin:0 0 5px;} .subtitle{color:#5b6675;margin:0;}
+    .card {background:white; padding:18px; border:1px solid #dce4ec; border-radius:16px; box-shadow:0 3px 14px rgba(12,32,64,.04); margin-bottom:15px;}
+    .controls{display:flex;gap:9px;flex-wrap:wrap;margin:16px 0 10px;}
+    button {appearance:none; border:0; border-radius:11px; padding:14px 17px; background:#1161bf; color:white; font-size:1rem; font-weight:650; min-height:48px;cursor:pointer;flex:1;}
+    button.secondary {background:#e9eef6;color:#173b65;}
+    button:disabled {opacity:.55;cursor:default;}
+    #reader {width:100%;min-height:100px;overflow:hidden;border-radius:12px;background:#eaf0f6;}
+    #reader video {border-radius:12px;}
+    #status {font-size:.96rem;line-height:1.4; padding:11px 12px; border-radius:10px;background:#f0f4fa;color:#334155;}
+    #status.ok {background:#e7f6ec;color:#176c3c;}
+    #status.error {background:#fff0ef;color:#a32625;}
+    #result {margin-top:14px;background:#f5faf7;border:1px solid #c9ead7;border-radius:12px;padding:15px;}
+    #result[hidden] {display:none;}
+    #result h2 {margin:0 0 10px;font-size:1.16rem;color:#176c3c;}
+    dl{display:grid;grid-template-columns: 125px 1fr;gap:10px;margin:0;} dt{color:#566273;} dd{margin:0;font-weight:650;overflow-wrap:anywhere;}
+    .note{font-size:.88rem;line-height:1.5;color:#596677;margin:0;}
+    label {display:block;font-weight:650;margin:12px 0 7px;}
+    select,input[type=file] {width:100%;font:inherit;padding:12px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;}
+    #photoPreview {display:none;max-width:100%;max-height:260px;margin-top:12px;border-radius:10px;object-fit:contain;}
+    #payloadView {white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.4 monospace;background:#f2f5f8;padding:12px;border-radius:10px;}
+    .action {display:flex;gap:10px;margin-top:14px;}
+    .action button:first-child {background:#177744;}
+    .action button:last-child {background:#315d97;}
+    .tag{display:inline-block;background:#eef3fa;color:#264a76;border-radius:20px;padding:4px 9px;font-size:.77rem;font-weight:700;margin-bottom:9px;}
+  </style>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+</head>
+<body>
+<main>
+  <header><span class="tag">BACKEND PILOT · TEST ONLY</span><h1>AC Beverage 5S Pilot</h1><p class="subtitle">Scan employee badge → take current-state photo → START / COMPLETE</p></header>
+  <section class="card" aria-label="Scanner controls">
+    <p class="note">Tap <strong>Start camera</strong>, allow camera access, then hold the badge QR code inside the viewfinder.</p>
+    <div class="controls">
+      <button id="startBtn" type="button">Start camera</button>
+      <button id="stopBtn" class="secondary" type="button" disabled>Stop camera</button>
+    </div>
+    <div id="reader" aria-label="Live camera QR scanner"></div>
+    <p id="status" role="status" aria-live="polite">Camera is off. Ready to start.</p>
+    <div id="result" hidden aria-live="polite">
+      <h2>✓ Employee badge identified</h2>
+      <dl>
+        <dt>Employee ID</dt><dd id="employeeId"></dd>
+        <dt>First name</dt><dd id="firstName"></dd>
+        <dt>Region</dt><dd id="region"></dd>
+        <dt>Last name</dt><dd id="lastName"></dd>
+      </dl>
+    </div>
+
+  </section>
+  
+  <section class="card" aria-label="5S activity">
+    <h2>5S activity</h2>
+    <p class="note">Scan your badge and take a new photo for START or COMPLETE.</p>
+    <details id="enrollment">
+      <summary>Scanner setup</summary>
+      <label for="scannerCode">Scanner setup code</label>
+      <input id="scannerCode" type="password" autocomplete="off">
+      <button id="enrollBtn" type="button">Activate scanner</button>
+    </details>
+    <label for="workstation">Workstation</label>
+    <select id="workstation"><option value="AC Beverage" selected>AC Beverage</option></select>
+    <label for="photoInput">5S photo (take photo or choose an image)</label>
+    <input type="file" accept="image/*" capture="environment" id="photoInput">
+    <img id="photoPreview" alt="Selected 5S activity photo preview">
+    <div class="action"><button type="button" id="startAction" disabled>START</button><button type="button" id="completeAction" disabled>COMPLETE</button></div>
+    <p class="note" id="formStatus" role="status" aria-live="polite">Scan a badge to unlock the form.</p>
+    <div class="controls"><button type="button" class="secondary" id="transferAction" disabled>Transfer session</button><button type="button" class="secondary" id="cancelTransfer" hidden>Cancel transfer</button></div>
+  </section>
+  
+</main>
+<script>
+  // No employee data is hard-coded here; sample data is fictional.
+  const startBtn = document.getElementById('startBtn');
+  const stopBtn = document.getElementById('stopBtn');
+
+  const statusEl = document.getElementById('status');
+  const resultEl = document.getElementById('result');
+  let qrScanner = null;
+  let running = false;
+  let busy = false;
+  let accepted = false;
+  let selectedEmployee = null;
+  const workstationEl = document.getElementById('workstation');
+  const photoEl = document.getElementById('photoInput');
+  const previewEl = document.getElementById('photoPreview');
+  const formStatusEl = document.getElementById('formStatus');
+  const actionStart = document.getElementById('startAction');
+  const actionComplete = document.getElementById('completeAction');
+  let previewUrl = null;
+
+  // Set this to the trusted HTTPS gateway origin when publishing the pilot.
+  const gateway = '';
+  const transferButton = document.getElementById('transferAction');
+  const cancelTransfer = document.getElementById('cancelTransfer');
+  const enrollment = document.getElementById('enrollment');
+  const enrollButton = document.getElementById('enrollBtn');
+  const codeInput = document.getElementById('scannerCode');
+  let token = sessionStorage.getItem('5s-pilot-device-token');
+  let submitting = false;
+  let transferFrom = null;
+  let retry = null;
+
+  function updateFormState(message) {
+    const ready = !!token && !!selectedEmployee && !submitting;
+    actionStart.disabled = !ready || !!transferFrom || !photoEl.files?.[0] || (retry && retry.action !== 'START');
+    actionComplete.disabled = !ready || !!transferFrom || !photoEl.files?.[0] || (retry && retry.action !== 'COMPLETE');
+    transferButton.disabled = !ready || (transferFrom && transferFrom.employeeId === selectedEmployee.employeeId) ||
+      (retry && retry.action !== 'TRANSFER');
+    transferButton.textContent = transferFrom ? 'Confirm transfer' : 'Transfer session';
+    cancelTransfer.hidden = !transferFrom;
+    cancelTransfer.disabled = submitting || !!retry;
+    startBtn.disabled = submitting || running || busy || !!retry;
+    photoEl.disabled = submitting || !!retry;
+    formStatusEl.textContent = message || (!gateway ? 'Pilot gateway is awaiting setup.' :
+      !token ? 'A supervisor must activate this scanner.' :
+      transferFrom ? 'Scan the incoming employee’s badge, then confirm the transfer.' :
+      !selectedEmployee ? 'Scan a badge first.' :
+      !photoEl.files?.[0] ? 'Take or select a 5S photo.' : 'Ready to submit.');
+  }
+
+  function clearPhoto() {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+    photoEl.value = '';
+    previewEl.removeAttribute('src');
+    previewEl.style.display = 'none';
+  }
+
+  photoEl.addEventListener('change', () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    const file = photoEl.files?.[0];
+    previewUrl = file ? URL.createObjectURL(file) : null;
+    previewEl.src = previewUrl || '';
+    previewEl.style.display = file ? 'block' : 'none';
+    updateFormState();
+  });
+
+  async function callGateway(path, body, authorization) {
+    const response = await fetch(gateway + path, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authorization ? { Authorization: 'Bearer ' + authorization } : {})
+      },
+      body: JSON.stringify(body)
+    });
+    return response.json();
+  }
+
+  enrollButton.addEventListener('click', async () => {
+    if (!gateway) return updateFormState();
+    enrollButton.disabled = true;
+    try {
+      const result = await callGateway('/enroll', {code: codeInput.value});
+      if (!result.ok || !result.token) throw new Error();
+      token = result.token;
+      sessionStorage.setItem('5s-pilot-device-token', token);
+      enrollment.open = false;
+      updateFormState('Scanner activated. Scan your badge.');
+    } catch {
+      updateFormState('Activation failed. Ask your supervisor to check the setup code.');
+    } finally {
+      codeInput.value = '';
+      enrollButton.disabled = false;
+    }
+  });
+
+  async function jpegPhoto(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      return {mimeType: 'image/jpeg', base64: canvas.toDataURL('image/jpeg', 0.85).split(',')[1]};
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  const messages = {
+    ACTIVE_SESSION: 'You already have an open session.',
+    NO_ACTIVE_SESSION: 'No open session belongs to this badge. Scan the badge of the employee responsible for the session.',
+    RECIPIENT_HAS_ACTIVE_SESSION: 'The incoming employee already has an open session.',
+    INVALID_TRANSFER: 'Scan a different employee badge to transfer the session.',
+    INVALID_PHOTO: 'This photo could not be saved. Take a new one.'
+  };
+
+  async function submit(action) {
+    if (submitting || !token || !selectedEmployee) return;
+    submitting = true;
+    updateFormState('Saving…');
+    let message;
+    try {
+      if (!retry) {
+        let photo;
+        if (action !== 'TRANSFER') {
+          try {
+            photo = await jpegPhoto(photoEl.files[0]);
+          } catch {
+            message = 'Unable to read this photo. Take a new one.';
+            return;
+          }
+        }
+        retry = {
+          requestId: crypto.randomUUID(),
+          workstation: workstationEl.value,
+          action,
+          employee: transferFrom || selectedEmployee,
+          incomingEmployee: transferFrom ? selectedEmployee : undefined,
+          photo
+        };
+      }
+      const result = await callGateway('/activity', retry, token);
+      if (result.ok) {
+        retry = null;
+        transferFrom = null;
+        selectedEmployee = null;
+        resultEl.hidden = true;
+        clearPhoto();
+        message = action === 'TRANSFER' ? 'Session transferred. The incoming employee can now complete it.' :
+          action === 'START' ? 'START saved. Scan your badge again and take a new photo when finished.' : 'COMPLETE saved.';
+      } else if (result.code === 'ENROLLMENT_REQUIRED') {
+        token = null;
+        sessionStorage.removeItem('5s-pilot-device-token');
+        enrollment.open = true;
+        message = 'Ask your supervisor to reactivate the scanner, then retry the same action.';
+      } else if (messages[result.code]) {
+        retry = null;
+        message = messages[result.code];
+      } else {
+        message = 'Save unconfirmed. Retry the same action.';
+      }
+    } catch {
+      message = 'Save unconfirmed. Retry the same action.';
+    } finally {
+      submitting = false;
+      updateFormState(message);
+    }
+  }
+
+  actionStart.addEventListener('click', () => submit('START'));
+  actionComplete.addEventListener('click', () => submit('COMPLETE'));
+  transferButton.addEventListener('click', () => {
+    if (transferFrom) return submit('TRANSFER');
+    transferFrom = selectedEmployee;
+    selectedEmployee = null;
+    resultEl.hidden = true;
+    clearPhoto();
+    updateFormState('Scan the incoming employee’s badge.');
+  });
+  cancelTransfer.addEventListener('click', () => {
+    selectedEmployee = transferFrom;
+    transferFrom = null;
+    showEmployee(selectedEmployee);
+  });
+
+  function status(message, kind = '') {
+    statusEl.textContent = message;
+    statusEl.className = kind;
+  }
+  function parseBadge(raw) {
+    const fields = String(raw).trim().split(',').map(x => x.trim());
+    if (fields.length < 4 || fields.length > 5 || (fields.length === 5 && fields[4] !== ''))
+      throw new Error('Not the expected four-field employee badge.');
+    const [employeeId, firstName, region, lastName] = fields;
+    // Keep employeeId as a string to preserve leading zeros.
+    if (!/^\d{1,20}$/.test(employeeId) || !firstName || !region || !lastName)
+      throw new Error('Badge has an invalid ID or missing name/region.');
+    if ([firstName, region, lastName].some(s => s.length > 100))
+      throw new Error('Badge field is unexpectedly long.');
+    return {employeeId, firstName, region, lastName};
+  }
+  function showEmployee(employee) {
+    for (const field of ['employeeId','firstName','region','lastName']) {
+      document.getElementById(field).textContent = employee[field];
+    }
+    resultEl.hidden = false;
+    selectedEmployee = employee;
+    updateFormState();
+    status('Valid badge read. Camera stopped. You can scan another badge.', 'ok');
+  }
+  async function stopCamera() {
+    if (busy) return;
+    busy = true;
+    try {
+      if (qrScanner && running) await qrScanner.stop();
+      running = false;
+      if (qrScanner) qrScanner.clear();
+      qrScanner = null;
+      if (!accepted) status('Camera stopped.');
+    } catch (error) {
+      status('Unable to stop camera: ' + String(error), 'error');
+    } finally {
+      busy = false;
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+    }
+  }
+  async function onScan(decodedText) {
+    if (accepted || busy) return;
+    let employee;
+    try {
+      employee = parseBadge(decodedText);
+    } catch (_error) {
+      // Ignore unrelated QR codes and continue scanning; no badge data is logged.
+      status('QR detected, but it is not in the expected employee-badge format.');
+      return;
+    }
+    accepted = true;
+    await stopCamera();
+    showEmployee(employee);
+  }
+  async function startCamera() {
+    if (running || busy || submitting || retry) return;
+    clearPhoto();
+    accepted = false;
+    resultEl.hidden = true;
+    selectedEmployee = null;
+    updateFormState();
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      status('Camera requires a secure HTTPS webpage in Safari/Chrome. Opening this HTML file directly may not work.', 'error');
+      return;
+    }
+    if (typeof Html5Qrcode === 'undefined') {
+      status('QR scanning library could not load. Check internet/network restrictions.', 'error');
+      return;
+    }
+    busy = true;
+    startBtn.disabled = true;
+    status('Requesting camera permission...');
+    try {
+      qrScanner = new Html5Qrcode('reader', { formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE], verbose: false });
+      await qrScanner.start(
+        { facingMode: 'environment' },
+        { fps: 10, qrbox: (w,h) => { let s = Math.min(280, Math.floor(Math.min(w,h)*0.8)); return {width:s,height:s};} },
+        onScan,
+        () => {} // Individual undecodable frames are normal.
+      );
+      running = true;
+      stopBtn.disabled = false;
+      status('Camera ready. Hold the QR code inside the square.');
+    } catch (error) {
+      running = false;
+      qrScanner = null;
+      status('Camera could not start: ' + String(error) + '. Check Safari camera permission and HTTPS.', 'error');
+      startBtn.disabled = false;
+    } finally {
+      busy = false;
+      if (accepted && running) await stopCamera();
+    }
+  }
+  startBtn.addEventListener('click', startCamera);
+  stopBtn.addEventListener('click', stopCamera);
+  updateFormState();
+  document.addEventListener('visibilitychange', () => { if (document.hidden && running) stopCamera(); });
+</script>
+</body>
+</html>
